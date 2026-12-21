@@ -64,6 +64,10 @@ int main() {
   assert(!imu.wake() && !imu.read(sample));
   Wire.failWriteReg = -1;
   assert(imu.wake() && sampling(0x68) && Wire.bmiUploads == 1 && imu.read(sample));
+  // Acceleration only: the gyro powers down and reads zero; wake() turns it back on.
+  assert(imu.wake(false) && Wire.regs[0x68][0x7D] == 4 && !imu.gyroscopeOn());
+  assert(imu.read(sample) && sample.gx == 0 && sample.gy == 0 && sample.gz == 0 && sample.ax != 0);
+  assert(imu.wake() && sampling(0x68) && imu.gyroscopeOn());
   // A host reset that kept the IMU powered: begin() finds init_ok and samples at once.
   Wire.bmiUploads = 0;
   Wire.regs[0x68][0x7D] = 0;

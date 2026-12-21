@@ -53,6 +53,7 @@ constexpr uint8_t QMI8658_CTRL2_ODR_117HZ = 0x06;
 constexpr uint8_t QMI8658_CTRL3_FS_512DPS = 0b101U << 4;
 constexpr uint8_t QMI8658_CTRL3_ODR_117HZ = 0x06;
 constexpr uint8_t QMI8658_CTRL7_ACC_GYRO_ENABLE = 0x03;
+constexpr uint8_t QMI8658_CTRL7_ACC_ENABLE = 0x01;
 constexpr uint8_t QMI8658_CTRL7_DISABLE_ALL = 0x00;
 // LSM6DS3: ODR bits [7:4] = 0000b powers the sensor down; full-scale bits are
 // retained, so restoring the configured CTRL value resumes sampling.
@@ -106,6 +107,7 @@ constexpr uint8_t BMI270_PWR_CONF_ACTIVE = 0x00;      // advanced power save off
 constexpr uint8_t BMI270_PWR_CONF_POWER_SAVE = 0x01;  // advanced power save on
 constexpr uint8_t BMI270_PWR_CTRL_OFF = 0x00;
 constexpr uint8_t BMI270_PWR_CTRL_ACC_GYR = 0x06;  // gyr_en | acc_en
+constexpr uint8_t BMI270_PWR_CTRL_ACC = 0x04;      // acc_en
 // 100 Hz, normal bandwidth, performance filter; ±2 g; ±500 dps (±250 dps
 // would clip the 270 dps flick threshold of tilt page turning).
 constexpr uint8_t BMI270_ACC_CONF_100HZ = 0xA8;
@@ -288,6 +290,7 @@ bool Imu::begin() {
   begun_ = false;
   sleeping_ = false;
   configured_ = false;
+  gyroOn_ = true;
   addr_ = 0;
 
   const auto& s = BoardConfig::ACTIVE.sensors;
@@ -413,6 +416,7 @@ bool Imu::read(Sample& out) {
         return false;
       }
       configured_ = true;
+      gyroOn_ = true;  // startBmi270() samples both
     }
     uint8_t raw[12] = {};
     if (!readRegs(addr, BMI270_REG_DATA_8, raw, sizeof(raw))) return false;
@@ -441,9 +445,10 @@ bool Imu::read(Sample& out) {
   out.ax = ax * accelScale;
   out.ay = ay * accelScale;
   out.az = az * accelScale;
-  out.gx = gx * gyroScale;
-  out.gy = gy * gyroScale;
-  out.gz = gz * gyroScale;
+  // A powered-down gyro keeps its last output registers.
+  out.gx = gyroOn_ ? gx * gyroScale : 0;
+  out.gy = gyroOn_ ? gy * gyroScale : 0;
+  out.gz = gyroOn_ ? gz * gyroScale : 0;
 
   // Mount correction (see SensorsConfig): swap first, then flip, applied to
   // accel and gyro together so both report the same board frame.
@@ -492,16 +497,25 @@ bool Imu::sleep() {
   return false;
 }
 
-bool Imu::wake() {
+bool Imu::wake(const bool gyroscope) {
   const uint8_t addr = addr_;
   if (!begun_ || addr == 0) return false;
   switch (BoardConfig::ACTIVE.sensors.imuType) {
     case BoardConfig::ImuType::Lsm6ds3:
-      return writeReg(addr, REG_CTRL1_XL, CTRL1_XL_104HZ_2G) && writeReg(addr, REG_CTRL2_G, CTRL2_G_104HZ_245DPS);
+      if (!writeReg(addr, REG_CTRL1_XL, CTRL1_XL_104HZ_2G) ||
+          !writeReg(addr, REG_CTRL2_G, gyroscope ? CTRL2_G_104HZ_245DPS : CTRL_ODR_POWER_DOWN)) {
+        return false;
+      }
+      gyroOn_ = gyroscope;
+      return true;
     case BoardConfig::ImuType::Qmi8658:
       // Re-enable the internal oscillator before restarting the sensors.
-      return writeReg(addr, QMI8658_REG_CTRL1, QMI8658_CTRL1_BASE) &&
-             writeReg(addr, QMI8658_REG_CTRL7, QMI8658_CTRL7_ACC_GYRO_ENABLE);
+      if (!writeReg(addr, QMI8658_REG_CTRL1, QMI8658_CTRL1_BASE) ||
+          !writeReg(addr, QMI8658_REG_CTRL7, gyroscope ? QMI8658_CTRL7_ACC_GYRO_ENABLE : QMI8658_CTRL7_ACC_ENABLE)) {
+        return false;
+      }
+      gyroOn_ = gyroscope;
+      return true;
     case BoardConfig::ImuType::Sc7a20h:
       if (!writeReg(addr, SC7_CTRL1, SC7_100HZ)) return false;
       delay(10);
@@ -512,7 +526,6 @@ bool Imu::wake() {
       if (configured_) {
         if (!writeReg(addr, BMI270_REG_PWR_CONF, BMI270_PWR_CONF_ACTIVE)) return false;
         delayMicroseconds(BMI270_POWER_SAVE_WRITE_US);
-        if (!writeReg(addr, BMI270_REG_PWR_CTRL, BMI270_PWR_CTRL_ACC_GYR)) return false;
       } else {
         // As in read(): undo the power state a failed start leaves behind.
         if (!startBmi270(addr)) {
@@ -521,6 +534,10 @@ bool Imu::wake() {
         }
         configured_ = true;
       }
+      if (!writeReg(addr, BMI270_REG_PWR_CTRL, gyroscope ? BMI270_PWR_CTRL_ACC_GYR : BMI270_PWR_CTRL_ACC)) {
+        return false;
+      }
+      gyroOn_ = gyroscope;
       sleeping_ = false;
       return true;
     case BoardConfig::ImuType::None:
@@ -538,7 +555,7 @@ bool Imu::begin() { return false; }
 bool Imu::hasGyroscope() const { return false; }
 bool Imu::read(Sample&) { return false; }
 bool Imu::sleep() { return false; }
-bool Imu::wake() { return false; }
+bool Imu::wake(bool) { return false; }
 }  // namespace freeink
 
 #endif  // FREEINK_CAP_IMU

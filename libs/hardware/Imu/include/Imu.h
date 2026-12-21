@@ -43,12 +43,19 @@ class Imu {
 
   // Restarts sampling after sleep(). Returns false when absent or on I2C
   // error; allow for a settling transient before trusting samples.
-  bool wake();
+  // gyroscope = false samples acceleration only and leaves the gyro powered
+  // down (about 0.13 mA instead of 0.75 mA on a QMI8658); read() then reports
+  // zero angular rate. Calling wake() again switches between the two.
+  bool wake(bool gyroscope = true);
+  // True while the gyro is set to sample (the last wake(), or begin()); only
+  // meaningful on parts with a gyroscope.
+  bool gyroscopeOn() const { return gyroOn_; }
 
  private:
   bool begun_ = false;
   bool sleeping_ = false;
   bool configured_ = false;  // BMI270: configuration file loaded, sampling set up
+  bool gyroOn_ = true;       // set by wake(); begin() leaves the gyro sampling
   // QMI8658 uses 0x6A/0x6B; SC7A20H uses 0x18/0x19 depending on its SA0
   // strap. Keep the address found by begin() instead of repeatedly using the
   // board profile's preferred address.
